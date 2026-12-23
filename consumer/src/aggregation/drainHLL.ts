@@ -1,11 +1,10 @@
 import { Redis } from 'ioredis'
 import { Pool } from 'pg'
-import { utcDay } from '../utils/date'
 
-export async function drainHLL(redis: Redis, db: Pool): Promise<void> {
-    // drain yesterday's HLL keys
-    const yesterday = utcDay(1).replace(/-/g, '')
-    const pattern = `hnly:*:uu:${yesterday}`
+// Writes one day of unique users. The Redis key stays until it expires, so running
+// this again later also picks up late events.
+export async function drainHLL(redis: Redis, db: Pool, day: string): Promise<void> {
+    const pattern = `hnly:*:uu:${day.replace(/-/g, '')}`
 
     const keys = await redis.keys(pattern)
     if (keys.length === 0) return
@@ -22,9 +21,6 @@ export async function drainHLL(redis: Redis, db: Pool): Promise<void> {
             VALUES ($1, $2, $3)
             ON CONFLICT (site_id, bucket_date)
             DO UPDATE SET approx_count = EXCLUDED.approx_count
-        `, [siteId, yesterday, approxCount])
-
-        // expire the key — 48h buffer in case of late-arriving events
-        await redis.expire(key, 48 * 60 * 60)
+        `, [siteId, day, approxCount])
     }
 }

@@ -26,7 +26,9 @@ export async function incrementAggregationCounters(event: {
     p.incr(`hnly:${siteId}:event:${event.event_name}:${hour}`)
 
     // unique users via HLL
-    p.pfadd(`hnly:${siteId}:uu:${day}`, event.distinct_id)
+    const uuKey = `hnly:${siteId}:uu:${day}`
+    p.pfadd(uuKey, event.distinct_id)
+    p.expire(uuKey, 72 * 60 * 60) // long enough for two nightly runs
 
     let saddIndex = -1
 

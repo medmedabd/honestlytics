@@ -1,7 +1,9 @@
+import type { Redis } from 'ioredis'
 import { Pool } from 'pg'
 import { utcDay } from '../utils/date'
+import { drainHLL } from './drainHLL'
 
-export async function runReconciliation(db: Pool): Promise<void> {
+export async function runReconciliation(redis: Redis, db: Pool): Promise<void> {
     const yesterday = utcDay(1)
     console.log(`[reconciliation] starting for ${yesterday}`)
 
@@ -10,6 +12,9 @@ export async function runReconciliation(db: Pool): Promise<void> {
         reconcileEvents(db, yesterday),
         reconcileSessions(db, yesterday),
         reconcileSessionDuration(db, yesterday),
+        // covers a midnight drain that failed or never ran
+        drainHLL(redis, db, yesterday),
+        drainHLL(redis, db, utcDay(2)),
     ])
 
     console.log(`[reconciliation] done for ${yesterday}`)
