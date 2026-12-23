@@ -1,15 +1,10 @@
+import type { QueuedEvent } from '@honestlytics/shared'
 import redis from '../config/redis'
 import { parseISO } from 'date-fns'
 import { formatInTimeZone } from 'date-fns-tz'
 
 // one pipeline per event — single round trip
-export async function incrementAggregationCounters(event: {
-    site_id: string
-    event_name: string
-    distinct_id: string
-    session_id?: string | null
-    client_timestamp: string
-}): Promise<void> {
+export async function incrementAggregationCounters(event: QueuedEvent): Promise<void> {
     const hour = formatInTimeZone(parseISO(event.client_timestamp), 'UTC', 'yyyyMMddHH')
     const day = formatInTimeZone(parseISO(event.client_timestamp), 'UTC', 'yyyyMMdd')
 

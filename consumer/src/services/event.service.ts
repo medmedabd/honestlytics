@@ -1,102 +1,97 @@
 import type { ConfirmChannel, Message } from 'amqplib';
-import { EventSchema } from "../validators/event.validator";
-import redis from "../config/redis";
-import { safeAck, safeNack } from "../utils/rabbitmq.utils";
+import { QueuedEventSchema, type QueuedEvent } from '@honestlytics/shared';
+import redis from '../config/redis';
+import { incrementAggregationCounters } from '../aggregation/increment';
 import { createEvent } from '../repositories/event.repository';
-import { incrementAggregationCounters } from '../aggregation/increment'
+import { safeAck, safeNack } from '../utils/rabbitmq.utils';
 
-const MAX_ATTEMPTS = 5;
 export const DEAD_QUEUE = process.env.RABBITMQ_DEAD_QUEUE ?? 'events.dead';
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
+const MAX_ATTEMPTS = 5;
 const DEDUP_TTL_SECONDS = 86_400;
+
 const dedupKey = (eventId: string) => `hnly:dedup:${eventId}`;
+const retryKey = (eventId: string) => `hnly:retry:${eventId}`;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Failure path: requeue. After MAX_ATTEMPTS the message goes to a dead
-// queue (kept for inspection/replay) instead of looping forever.
-const handleFailure = async (
-    channel: ConfirmChannel,
-    msg: Message,
-    eventId: string | null,
-): Promise<void> => {
-    try {
-        const attempts = eventId ? await redis.incr(`hnly:retry:${eventId}`) : MAX_ATTEMPTS;
-        if (eventId && attempts === 1) await redis.expire(`hnly:retry:${eventId}`, 3600);
+// Postgres error classes 22 (bad data) and 23 (constraint violation, such as an
+// unknown site): retrying can never succeed.
+const isPermanent = (err: unknown): boolean => /^2[23]/.test((err as { code?: string }).code ?? '');
 
-        if (attempts >= MAX_ATTEMPTS) {
-            console.error(`Event ${eventId ?? '(unparsed)'} failed ${attempts} times, moving to ${DEAD_QUEUE}`);
-            channel.sendToQueue(DEAD_QUEUE, msg.content, { persistent: true });
-            await channel.waitForConfirms(); // only ack once the copy is safe
-            safeAck(channel, msg);
-            return;
-        }
-
-        await wait(Math.min(attempts * 1000, 5000)); // back off so a DB outage isn't hot-looped
-    } catch (err) {
-        // Redis/broker trouble while handling a failure: still requeue so nothing is lost.
-        console.error('Failure handler error:', err);
-    }
+// Keeps the message for inspection and replay instead of dropping it. It is
+// acked only once the broker has confirmed the copy.
+async function deadLetter(channel: ConfirmChannel, msg: Message, reason: string): Promise<void> {
+  console.error(`[dead-letter] ${reason}`);
+  try {
+    channel.sendToQueue(DEAD_QUEUE, msg.content, { persistent: true, headers: { 'x-reason': reason.slice(0, 500) } });
+    await channel.waitForConfirms();
+    safeAck(channel, msg);
+  } catch (err) {
+    console.error('[dead-letter] failed, requeueing:', err);
     safeNack(channel, msg);
-};
+  }
+}
 
-export const insertEvent = async (
-    channel: ConfirmChannel,
-    msg: Message,
-): Promise<void> => {
-    let eventId: string | null = null;
+// Transient failure: back off so an outage isn't hot-looped, then requeue.
+async function retryLater(channel: ConfirmChannel, msg: Message, eventId: string, err: unknown): Promise<void> {
+  let attempts = 1;
+  try {
+    attempts = await redis.incr(retryKey(eventId));
+    await redis.expire(retryKey(eventId), 3600);
+  } catch {
+    // Redis is down as well: keep requeueing, nothing is lost.
+  }
+  if (attempts >= MAX_ATTEMPTS) {
+    await deadLetter(channel, msg, `failed ${attempts} times: ${(err as Error).message}`);
+    return;
+  }
+  console.error(`Event ${eventId} failed (attempt ${attempts}):`, (err as Error).message);
+  await wait(attempts * 1000);
+  safeNack(channel, msg);
+}
 
-    try {
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(msg.content.toString());
-        } catch {
-            console.error('Unparseable message, dropping');
-            safeAck(channel, msg);
-            return;
-        }
+function parse(msg: Message): { event: QueuedEvent } | { reason: string } {
+  let body: unknown;
+  try {
+    body = JSON.parse(msg.content.toString());
+  } catch {
+    return { reason: 'not JSON' };
+  }
+  const result = QueuedEventSchema.safeParse(body);
+  return result.success ? { event: result.data } : { reason: `invalid event: ${result.error.message}` };
+}
 
-        const result = EventSchema.safeParse(parsed);
+export async function insertEvent(channel: ConfirmChannel, msg: Message): Promise<void> {
+  const parsed = parse(msg);
+  if ('reason' in parsed) {
+    await deadLetter(channel, msg, parsed.reason);
+    return;
+  }
+  const { event } = parsed;
 
-        if (!result.success) {
-            console.error('Invalid event schema:', result.error);
-            safeAck(channel, msg); // drop invalid, don't requeue
-            return;
-        }
-
-        const eventContent = result.data;
-        eventId = eventContent.event_id;
-
-        // Fast path only. The key is written after the insert, so a hit means
-        // the event is stored. A miss proves nothing: the primary key decides.
-        if (await redis.exists(dedupKey(eventId))) {
-            safeAck(channel, msg);
-            return;
-        }
-
-        const inserted = await createEvent(eventContent);
-
-        // Only a new row is counted, so redeliveries can't inflate the metrics.
-        // A crash right here loses the increment, not the event, and the nightly
-        // reconciliation recounts from the events table.
-        if (inserted) {
-            try {
-                await incrementAggregationCounters({
-                    site_id: eventContent.site_id,
-                    event_name: eventContent.event_name,
-                    distinct_id: eventContent.distinct_id,
-                    session_id: eventContent.session_id ?? null,
-                    client_timestamp: eventContent.client_timestamp,
-                });
-            } catch (aggErr) {
-                console.error('[aggregation] increment failed, will reconcile:', aggErr);
-            }
-        }
-
-        // The event is safe at this point; losing the key only costs a fast path.
-        await redis.set(dedupKey(eventId), '1', 'EX', DEDUP_TTL_SECONDS).catch(() => undefined);
-        safeAck(channel, msg)
-    } catch (err) {
-        console.error('Error processing message:', err);
-        await handleFailure(channel, msg, eventId);
+  try {
+    // Fast path only. The key is written after the insert, so a hit means the
+    // event is stored. A miss proves nothing: the primary key decides.
+    if (await redis.exists(dedupKey(event.event_id)).catch(() => 0)) {
+      safeAck(channel, msg);
+      return;
     }
-};
+
+    const inserted = await createEvent(event);
+
+    // Only a new row is counted, so redeliveries can't inflate the metrics.
+    // A crash right here loses the increment, not the event, and the nightly
+    // reconciliation recounts from the events table.
+    if (inserted) {
+      await incrementAggregationCounters(event).catch((err) =>
+        console.error('[aggregation] increment failed, will reconcile:', err),
+      );
+    }
+
+    // The event is safe at this point; losing the key only costs a fast path.
+    await redis.set(dedupKey(event.event_id), '1', 'EX', DEDUP_TTL_SECONDS).catch(() => undefined);
+    safeAck(channel, msg);
+  } catch (err) {
+    if (isPermanent(err)) await deadLetter(channel, msg, (err as Error).message);
+    else await retryLater(channel, msg, event.event_id, err);
+  }
+}

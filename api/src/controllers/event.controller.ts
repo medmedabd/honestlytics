@@ -1,103 +1,49 @@
 import type { Request, Response } from 'express';
-import { publishEvents } from '../config/channel';
-import { EventExchange } from '../types/event.types';
-import { randomUUID } from 'crypto';
+import { IncomingEventSchema, MAX_BATCH, type QueuedEvent } from '@honestlytics/shared';
 import { z } from 'zod';
+import { publishEvents } from '../config/channel';
 
-const MAX_BATCH = 100;
+async function ingest(items: unknown[], res: Response): Promise<void> {
+  const receivedAt = new Date().toISOString();
+  const events: QueuedEvent[] = [];
 
-export const EventSchema = z.object({
-    event_id: z.string().uuid(),
-    event_name: z.string().min(1),
-    distinct_id: z.string().nullable(),
-    session_id: z.string().nullable().optional(),
-    client_timestamp: z.string().datetime().nullable().optional(),
-    page: z.string().nullable(),
-    html_element: z.string().nullable(),
-    sdk_version: z.string().nullable(),
-    user_id: z.string().nullable().optional(),
-    //server_timestamp: z.string().datetime(),
-    device_properties: z.record(z.string(), z.unknown()).nullable().optional(),
-    properties: z.record(z.string(), z.unknown()).nullable().optional(),
-    site_id: z.string().uuid(),
-});
-
-const addEvent = async (req: Request, res: Response): Promise<void> => {
-    try {
-        const result = EventSchema.safeParse(req.body);
-        if (!result.success) {
-            res.status(400).json({ error: result.error.flatten() });
-            return;
-        }
-
-        const eventContent: EventExchange = req.body;
-        const enriched = {
-            ...eventContent,
-            event_id: eventContent.event_id ?? randomUUID(),
-            server_timestamp: new Date().toISOString()
-        };
-
-        try {
-            await publishEvents([enriched]);
-        } catch (err) {
-            console.error('Publish failed:', err);
-            res.status(503).set('Retry-After', '5').send({ error: 'Queue unavailable, retry later' });
-            return;
-        }
-
-        console.log('Event queued:', enriched.event_id);
-        res.status(202).send();
-    } catch (err) {
-        console.error('Event not queued:', err);
-        res.status(503).send();
+  // Validate everything before publishing anything.
+  for (const [index, item] of items.entries()) {
+    const result = IncomingEventSchema.safeParse(item);
+    if (!result.success) {
+      res.status(400).json({ error: 'invalid event', index, details: z.flattenError(result.error).fieldErrors });
+      return;
     }
+    events.push({
+      ...result.data,
+      client_timestamp: result.data.client_timestamp ?? receivedAt,
+      server_timestamp: receivedAt,
+    });
+  }
+
+  try {
+    await publishEvents(events);
+  } catch (err) {
+    // Part of a batch may be queued already. The client retries all of it and
+    // the consumer ignores the event_ids it has seen.
+    console.error('Publish failed:', (err as Error).message);
+    res.status(503).set('Retry-After', '5').json({ error: 'queue unavailable, retry later' });
+    return;
+  }
+  res.status(202).end();
+}
+
+export const addEvent = (req: Request, res: Response): Promise<void> => ingest([req.body], res);
+
+export const batchEvents = async (req: Request, res: Response): Promise<void> => {
+  const body: unknown = req.body;
+  if (!Array.isArray(body)) {
+    res.status(400).json({ error: 'body must be an array of events' });
+    return;
+  }
+  if (body.length > MAX_BATCH) {
+    res.status(413).json({ error: `batch exceeds the maximum of ${MAX_BATCH} events` });
+    return;
+  }
+  await ingest(body, res);
 };
-
-const batchEvents = async (req: Request, res: Response): Promise<void> => {
-    try {
-        if (!Array.isArray(req.body)) {
-            res.status(400).json({ error: 'Body must be an array' });
-            return;
-        }
-
-        const eventsContentList: EventExchange[] = req.body;
-        if (eventsContentList.length > MAX_BATCH) {
-            res.status(400).send({ error: 'Batch exceeds maximum of ' + MAX_BATCH });
-            return;
-        }
-
-        // Step 1: validate ALL first, fail fast before touching RabbitMQ
-        const enriched = [];
-        for (const eventContent of eventsContentList) {
-            const result = EventSchema.safeParse(eventContent);
-            if (!result.success) {
-                res.status(400).json({ error: result.error.flatten() });
-                return;
-            }
-            enriched.push({
-                ...eventContent,
-                event_id: eventContent.event_id ?? randomUUID(),
-                server_timestamp: new Date().toISOString()
-            });
-        }
-
-        // Step 2: publish persistently and wait for broker confirms. A failure
-        // mid-batch can leave a partial publish; the SDK retries the whole batch
-        // and event_id dedup in the consumer absorbs the repeats.
-        try {
-            await publishEvents(enriched);
-        } catch (err) {
-            console.error('Batch publish failed:', err);
-            res.status(503).set('Retry-After', '5').send({ error: 'Queue unavailable, retry later' });
-            return;
-        }
-
-        console.log(`Batch queued: ${enriched.length} events`);
-        res.status(202).send();
-    } catch (err) {
-        console.error('Batch not queued:', err);
-        res.status(503).send();
-    }
-};
-
-export { addEvent, batchEvents };
