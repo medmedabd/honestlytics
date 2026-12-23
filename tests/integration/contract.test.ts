@@ -58,3 +58,11 @@ it.each(['site_id=abc', `site_id=${SITE_ID}&from=yesterday`, `site_id=${SITE_ID}
     expect((await fetch(`${API_URL}/analytics/summary?${query}`)).status).toBe(400);
   },
 );
+
+it('accepts a page-close beacon, which arrives as text/plain', async () => {
+  const beacon = (body: string) =>
+    fetch(`${API_URL}/event/batch`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
+  expect((await beacon(JSON.stringify([makeEvent({ event_name: 'beacon' })]))).status).toBe(202);
+  expect((await beacon('nope')).status).toBe(400);
+  await waitFor(async () => (await countEvents('beacon')) === 1, 'beacon stored');
+});

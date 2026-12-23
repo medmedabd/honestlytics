@@ -60,7 +60,6 @@ const tracker = new Honestlytics.Honestlytics({
 function trackSingle() {
   tracker.track({
     event_name: "button_clicked",
-    site_id: SITE_ID,
     page: "/test",
     html_element: "button",
     properties: { type: "single" },
@@ -80,7 +79,6 @@ function trackBatch() {
   ].forEach((name, i) => {
     tracker.track({
       event_name: name,
-      site_id: SITE_ID,
       page: "/test",
       html_element: "button",
       properties: { index: i },
@@ -95,7 +93,6 @@ function trackMaxBatch() {
   for (let i = 0; i < 20; i++) {
     tracker.track({
       event_name: `batch_event_${i + 1}`,
-      site_id: SITE_ID,
       page: "/test",
       html_element: "button",
       properties: { batch: true, index: i },
@@ -137,8 +134,8 @@ async function testEvents() {
 }
 async function testEventsByName() {
   await testEndpoint(
-    "events (pageview)",
-    `${BASE}/events?${QS}&event_name=pageview`,
+    "events (page_view)",
+    `${BASE}/events?${QS}&event_name=page_view`,
   );
 }
 async function testSessions() {
