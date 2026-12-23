@@ -1,164 +1,154 @@
 # Honestlytics
 
-> Open source, self-hosted user behavior tracking system — built from scratch to understand how platforms like Mixpanel actually work under the hood.
+[![CI](https://github.com/medmedabd/honestlytics/actions/workflows/ci.yml/badge.svg)](https://github.com/medmedabd/honestlytics/actions/workflows/ci.yml)
 
----
+A self-hosted event analytics pipeline: browser SDK, ingestion API, queue, storage, aggregation. Built from scratch to understand what it takes to run something like Mixpanel without losing or double-counting events.
 
-## Why Honestlytics?
+```mermaid
+flowchart LR
+  SDK[Browser SDK] -->|batches, beacon on close| API[Ingestion API]
+  API -->|publisher confirms| MQ[(RabbitMQ)]
+  MQ -->|up to 500 per batch| C[Consumers]
+  C -->|insert, primary key dedup| PG[(PostgreSQL)]
+  C -->|live counters, HyperLogLog| R[(Redis)]
+  R -->|drained every minute| PG
+  PG --> Q[Analytics API]
+  R --> Q
+  MQ -.->|can never be stored| D[(Dead queue)]
+```
 
-Most analytics tools are black boxes. They track everything silently, sell your users' data, and give you no control. Honestlytics is different — transparency is the core philosophy, not an afterthought.
+## What it guarantees
 
-- **Self-hosted** — your data stays on your infrastructure
-- **Transparent** — users can view, manage, and correct their own tracked data
-- **No dark patterns** — no fingerprinting, no silent data sales
-- **Production-aware** — built with fallback strategies, deduplication, and horizontal scaling from day one
+**Once the API answers `202`, the event is stored exactly once.** It answers only after RabbitMQ has confirmed the event, and the consumer acknowledges only after the insert.
 
----
+| When this happens | Result | Tested in |
+| --- | --- | --- |
+| A consumer is killed mid-load | Events are redelivered; the primary key drops repeats | `crash.test.ts` |
+| RabbitMQ drops its connections | API answers 503 and the SDK retries; both services reconnect | `reconnect.test.ts` |
+| Postgres fails | Events wait in RabbitMQ until it is back | `outage.test.ts` |
+| Redis is down | Events are stored at normal speed; metrics are recounted at night | `outage.test.ts` |
+| A batch contains an event that can't be stored | Only that event goes to the dead queue | `outage.test.ts` |
+| Metrics and raw events disagree | Reconciliation recounts from the raw events | `metrics.test.ts` |
 
-## Stack
+CI also runs the whole Docker stack under load while it kills the consumers and restarts Postgres and RabbitMQ, and fails if one accepted event is missing.
 
-| Layer         | Technology |
-| ------------- | ---------- |
-| API           | Node.js    |
-| Queue         | RabbitMQ   |
-| Database      | PostgreSQL |
-| Cache / Dedup | Redis      |
-| Infra         | Docker     |
+Not covered: losing the disk of the single RabbitMQ or Postgres node.
 
----
+## Performance
 
-## Getting Started
+Measured with `npm run bench`, from the HTTP request to the committed row. Two CPU cores shared by the load generator, the API, one consumer and all three services:
 
-### Prerequisites
+| Consumer | End to end |
+| --- | --- |
+| One insert per event | about 3,300 events/s |
+| Batched inserts | about 10,000 events/s |
 
-- Docker
-- Docker Compose
+## Run it
 
-### Run locally
+Needs Docker with Compose.
 
 ```bash
 git clone https://github.com/medmedabd/honestlytics.git
 cd honestlytics
 cp .env.example .env
-docker-compose up
+docker compose up --build
 ```
 
-That's it. Everything runs in one command.
+- Demo page that uses the SDK: http://localhost:8081
+- API: http://localhost:3000
 
-### Verify it works
-
-Send a test event:
+Send an event to the demo site and look at it:
 
 ```bash
-curl -X POST http://localhost:3000/event   -H "Content-Type: application/json"   -d '{
-    "event_id": "'"$(uuidgen)"'",
+curl -i -X POST http://localhost:3000/event \
+  -H "Content-Type: application/json" -H "x-write-key: wk_demo" \
+  -d '{
+    "event_id": "'"$(uuidgen | tr 'A-Z' 'a-z')"'",
     "site_id": "09c0fbf1-9b11-4820-9152-95fc9f122c37",
     "event_name": "button_clicked",
-    "distinct_id": "abc-123",
-    "session_id": null,
-    "client_timestamp": "2026-04-30T05:00:00.000Z",
-    "page": "/home",
-    "html_element": "button",
-    "sdk_version": "0.1.0",
-    "user_id": null,
-    "device_properties": {
-      "browser": "Chrome",
-      "os": "Windows",
-      "screen": "1920x1080",
-      "timezone": "Africa/Tunis"
-    },
-    "properties": {}
-  }' 
+    "distinct_id": "abc-123"
+  }'
+
+docker exec honestlytics-postgres psql -U postgres -d honestlytics \
+  -c "SELECT event_name, server_timestamp FROM events ORDER BY server_timestamp DESC LIMIT 5"
 ```
 
-Expected response: `202 Accepted`
+Scale out with `docker compose up --scale api=2 --scale consumer=3`.
 
-Check the database:
+## Use it on a site
+
+Register the site. The read key is shown only once:
 
 ```bash
-docker exec -it honestlytics-postgres psql -U postgres -d honestlytics -c "SELECT event_id, event_name, page, server_timestamp FROM events LIMIT 5;"
+docker compose run --rm consumer node consumer/dist/scripts/create-site.js --domain=example.com
 ```
 
----
-
-## Project Structure
-
-```
-honestlytics/
-  ├── api/                        # Ingestion API — receives and queues events
-  │   ├── src/
-  │   │   ├── config/
-  │   │   ├── controller/
-  │   │   ├── middleware/
-  │   │   └── routes/
-  │   │   └── types/
-  │   ├── package.json
-  │   └── Dockerfile
-  ├── consumer/                   # Queue consumer — deduplicates and stores events
-  │   ├── src/
-  │   │   ├── config/
-  │   │   ├── services/
-  │   │   ├── workers/
-  │   │   └── validators/
-  |   │   └── repositories/
-  |   │   └── utils/
-  │   ├── package.json
-  │   └── Dockerfile
-  ├── db/                         # Database initialization
-  ├── sdk/                        # Lightweight browser SDK
-  │   ├── src/
-  │   └── package.json
-  ├── docker-compose.yml
-  ├── .env.example
-  └── ARCHITECTURE.md
-  └── README.md
+```html
+<script src="honestlytics.js"></script>
+<script>
+  const analytics = new Honestlytics.Honestlytics({
+    url: 'https://your-api',
+    site_id: '…',
+    write_key: 'wk_…',
+  });
+  analytics.track({ event_name: 'page_view' });
+  analytics.track({ event_name: 'signup', user_id: '42', properties: { plan: 'pro' } });
+</script>
 ```
 
----
+The SDK sends batches, retries with backoff, sends what is left when the page closes, and drops only events the API rejects.
 
-## Architecture
+## Analytics API
+
+All endpoints need the `x-read-key` header and `site_id`. `from` and `to` are UTC days, both included, at most 366 days apart; the default is the last week.
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /analytics/summary` | Totals for the range |
+| `GET /analytics/pageviews` | `page_view` events per hour |
+| `GET /analytics/events` | Events per name and hour; filter with `event_name` |
+| `GET /analytics/sessions` | New sessions per hour |
+| `GET /analytics/unique-users` | Users per day, and distinct users over the range |
+| `GET /analytics/session-duration` | Average duration per day |
+
+Hourly numbers appear once the hour is over, session durations after midnight UTC. Unique users are HyperLogLog estimates (about 0.8% standard error).
+
+```bash
+curl -H "x-read-key: rk_demo" \
+  "http://localhost:3000/analytics/summary?site_id=09c0fbf1-9b11-4820-9152-95fc9f122c37"
+```
+
+Recount any period from the raw events:
+
+```bash
+docker compose run --rm consumer node consumer/dist/scripts/reconcile.js --from=2026-05-01 --to=2026-05-07
+```
+
+## Develop
+
+Needs Node 22+.
+
+```bash
+npm ci
+docker compose up -d postgres redis rabbitmq
+npm test               # unit and integration tests, on their own database and queues
+npm run test:unit      # no services needed
+npm run lint
+npm run bench -- --events=200000   # needs the full stack
+bash bench/chaos.sh                # same, while killing parts of it
+```
 
 ```
-SDK (Beacon API, fire & forget)
-→ Ingestion API (light validation, 202 immediately)
-→ RabbitMQ (shock absorber, competing consumers)
-→ Redis (O(1) deduplication filter)
-→ PostgreSQL (persistent storage)
+api/               Ingestion and analytics HTTP API
+consumer/          Queue consumer, aggregation jobs, migrations, CLI scripts
+packages/shared/   Event schema and RabbitMQ connection, used by both
+packages/sdk/      Browser SDK and its demo page
+db/                SQL migrations and the demo seed
+tests/             Unit and integration tests
+bench/             Load generator and chaos run
 ```
 
-Full architecture decisions and rationale → [ARCHITECTURE.md](./ARCHITECTURE.md)
-
----
-
-## Key Design Decisions
-
-- **RabbitMQ as intentional bottleneck** — absorbs traffic spikes so nothing downstream dies
-- **Redis deduplication shield** — protects PostgreSQL from expensive B-tree traversals at write-heavy scale
-- **ACK after insert only** — at-least-once delivery, never lose an event
-- **3-tier fallback** — RabbitMQ down → Redis queue → PostgreSQL fallback table
-- **Dual timestamp** — `client_timestamp` for debugging, `server_timestamp` as source of truth
-
----
-
-## Roadmap
-
-- [x] Architecture design
-- [x] POST /event endpoint
-- [x] RabbitMQ consumer
-- [x] PostgreSQL storage
-- [x] Redis deduplication
-- [ ] SDK v0.1.0
-- [ ] Aggregations engine
-- [ ] Admin dashboard
-- [ ] User transparency dashboard
-
----
-
-## Building in Public
-
-Following every architecture decision, tradeoff, and milestone on [LinkedIn](https://www.linkedin.com/in/medabed/).
-
----
+The reasoning behind the design is in [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ## License
 

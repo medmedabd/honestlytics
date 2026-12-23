@@ -2,11 +2,19 @@
   "name": "honestlytics",
   "private": true,
   "license": "MIT",
-  "engines": { "node": ">=22" },
-  "workspaces": ["packages/shared", "packages/sdk", "api", "consumer"],
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/shared",
+    "packages/sdk",
+    "api",
+    "consumer"
+  ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run build && tsc --noEmit -p tests",
+    "lint": "eslint .",
     "test": "npm run build && vitest run",
     "test:unit": "npm run build && vitest run tests/unit",
     "migrate": "npm run migrate -w consumer",
@@ -15,8 +23,11 @@
     "reconcile": "npm run reconcile -w consumer --"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^22.0.0",
+    "eslint": "^10.17.0",
     "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
     "vitest": "^5.1.2"
   }
 }

@@ -15,5 +15,5 @@ logs/
 .DS_Store
 Thumbs.db
 
-# Docker
-.docker/
+# Test and editor output
+.vitest/
