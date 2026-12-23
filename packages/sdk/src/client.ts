@@ -193,7 +193,8 @@ export class Honestlytics {
       }
       const body = new Blob([JSON.stringify(this.queue.slice(0, count))], { type: 'text/plain' });
       // false: the browser's budget is used up. Keep the rest, the page may live on.
-      if (!navigator.sendBeacon(`${this.url}/event/batch`, body)) return;
+      const key = encodeURIComponent(this.config.write_key); // beacons have no headers
+      if (!navigator.sendBeacon(`${this.url}/event/batch?write_key=${key}`, body)) return;
       this.queue.splice(0, count);
     }
   };

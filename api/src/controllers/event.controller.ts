@@ -14,6 +14,10 @@ async function ingest(items: unknown[], res: Response): Promise<void> {
       res.status(400).json({ error: 'invalid event', index, details: z.flattenError(result.error).fieldErrors });
       return;
     }
+    if (result.data.site_id !== res.locals.siteId) {
+      res.status(403).json({ error: 'the write key belongs to another site', index });
+      return;
+    }
     events.push({
       ...result.data,
       client_timestamp: result.data.client_timestamp ?? receivedAt,

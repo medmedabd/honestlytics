@@ -36,7 +36,7 @@ function clearLogs() {
 
 const tracker = new Honestlytics.Honestlytics({
   url: API_URL,
-  write_key: "test-key",
+  write_key: "wk_demo",
   site_id: SITE_ID,
   onRetry(attempt) {
     retries++;
@@ -111,7 +111,7 @@ const QS = `site_id=${SITE_ID}&from=${TODAY}&to=${TODAY}`;
 async function testEndpoint(label, url) {
   log(`testing ${label}...`, "info");
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { headers: { "x-read-key": "rk_demo" } });
     const data = await res.json();
     if (!res.ok) {
       log(`${label} -> ${res.status} ${JSON.stringify(data)}`, "error");

@@ -9,6 +9,7 @@
     "build": "tsc -p .",
     "start": "node dist/index.js",
     "migrate": "node dist/scripts/migrate.js",
+    "create-site": "node dist/scripts/create-site.js",
     "reconcile": "node dist/scripts/reconcile.js"
   },
   "dependencies": {

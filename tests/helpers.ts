@@ -5,6 +5,8 @@ import Redis from 'ioredis';
 import { Pool } from 'pg';
 import { rabbitManagement, testEnv } from './env';
 
+export const WRITE_KEY = 'wk_demo';
+export const READ_KEY = 'rk_demo';
 export const SITE_ID = '09c0fbf1-9b11-4820-9152-95fc9f122c37';
 export const db = new Pool({ connectionString: testEnv.POSTGRES_URL, options: '-c timezone=UTC' });
 export const redis = new Redis(testEnv.REDIS_URL);
@@ -88,7 +90,7 @@ export const startApi = () => startProcess('api/dist/index.js', { PORT: '3100', 
 export const postBatch = (events: unknown, headers: Record<string, string> = {}) =>
   fetch(`${API_URL}/event/batch`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: { 'Content-Type': 'application/json', 'x-write-key': WRITE_KEY, ...headers },
     body: JSON.stringify(events),
   });
 

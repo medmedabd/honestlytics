@@ -80,7 +80,9 @@ services:
     build:
       context: .
       target: api
-    environment: *app-env
+    environment:
+      <<: *app-env
+      ANALYTICS_ORIGINS: ${ANALYTICS_ORIGINS:-http://localhost:8081}
     depends_on: *app-depends
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]

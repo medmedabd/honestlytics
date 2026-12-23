@@ -2,7 +2,7 @@ import type { ChildProcess } from 'child_process';
 import { randomUUID } from 'crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import {
-  API_URL, countEvents, db, deadCount, enqueue, makeEvent, postBatch, resetAll, SITE_ID, startApi, startProcess, stopProcess, waitFor,
+  API_URL, countEvents, db, deadCount, enqueue, makeEvent, postBatch, resetAll, SITE_ID, startApi, startProcess, stopProcess, waitFor, WRITE_KEY,
 } from '../helpers';
 
 let api: ChildProcess;
@@ -47,7 +47,7 @@ it.each([
   ['malformed JSON', '/event', '{bad', 400],
   ['oversized body', '/event', JSON.stringify({ a: 'x'.repeat(1_100_000) }), 413],
 ])('answers bad input with JSON and no stack trace: %s', async (_name, path, body, status) => {
-  const res = await fetch(API_URL + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+  const res = await fetch(API_URL + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-write-key': WRITE_KEY }, body });
   expect(res.status).toBe(status);
   expect(await res.json()).toHaveProperty('error');
 });
@@ -61,7 +61,7 @@ it.each(['site_id=abc', `site_id=${SITE_ID}&from=yesterday`, `site_id=${SITE_ID}
 
 it('accepts a page-close beacon, which arrives as text/plain', async () => {
   const beacon = (body: string) =>
-    fetch(`${API_URL}/event/batch`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
+    fetch(`${API_URL}/event/batch?write_key=${WRITE_KEY}`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
   expect((await beacon(JSON.stringify([makeEvent({ event_name: 'beacon' })]))).status).toBe(202);
   expect((await beacon('nope')).status).toBe(400);
   await waitFor(async () => (await countEvents('beacon')) === 1, 'beacon stored');

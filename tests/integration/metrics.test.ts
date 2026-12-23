@@ -6,7 +6,7 @@ import { reconcileCounters } from '../../consumer/src/aggregation/reconciliation
 import { drainUniqueUsers, reconcileUniqueUsers } from '../../consumer/src/aggregation/uniqueUsers';
 import { createEvent } from '../../consumer/src/repositories/event.repository';
 import { currentHour, utcDay } from '../../consumer/src/utils/date';
-import { API_URL, db, makeEvent, redis, resetAll, SITE_ID, startApi, stopProcess, waitFor } from '../helpers';
+import { API_URL, db, makeEvent, READ_KEY, redis, resetAll, SITE_ID, startApi, stopProcess, waitFor } from '../helpers';
 
 let api: ChildProcess;
 beforeAll(async () => {
@@ -27,7 +27,9 @@ const dayOf = (iso: string) => iso.slice(0, 10);
 const eventCount = async (name: string) =>
   Number((await db.query('SELECT SUM(count) AS n FROM agg_events_hourly WHERE event_name = $1', [name])).rows[0].n);
 const summary = async (from: string, to: string) => {
-  const res = await fetch(`${API_URL}/analytics/summary?site_id=${SITE_ID}&from=${from}&to=${to}`);
+  const res = await fetch(`${API_URL}/analytics/summary?site_id=${SITE_ID}&from=${from}&to=${to}`, {
+    headers: { 'x-read-key': READ_KEY },
+  });
   return ((await res.json()) as { data: Record<string, number> }).data;
 };
 
