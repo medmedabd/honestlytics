@@ -9,18 +9,17 @@ const MAX_ATTEMPTS = 5;
 const DEAD_QUEUE = process.env.RABBITMQ_DEAD_QUEUE ?? 'events.dead';
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-// Failure path: free the dedup key so the redelivery isn't mistaken for a
-// duplicate, then requeue. After MAX_ATTEMPTS the message goes to a dead
+const DEDUP_TTL_SECONDS = 86_400;
+const dedupKey = (eventId: string) => `hnly:dedup:${eventId}`;
+
+// Failure path: requeue. After MAX_ATTEMPTS the message goes to a dead
 // queue (kept for inspection/replay) instead of looping forever.
 const handleFailure = async (
     channel: Channel,
     msg: Message,
     eventId: string | null,
-    dedupKeySet: boolean,
 ): Promise<void> => {
     try {
-        if (eventId && dedupKeySet) await redis.del(eventId);
-
         const attempts = eventId ? await redis.incr(`hnly:retry:${eventId}`) : MAX_ATTEMPTS;
         if (eventId && attempts === 1) await redis.expire(`hnly:retry:${eventId}`, 3600);
 
@@ -45,7 +44,6 @@ export const insertEvent = async (
     msg: Message,
 ): Promise<void> => {
     let eventId: string | null = null;
-    let dedupKeySet = false;
 
     try {
         let parsed: unknown;
@@ -68,39 +66,37 @@ export const insertEvent = async (
         const eventContent = result.data;
         eventId = eventContent.event_id;
 
-        // only set if Not eXists
-        const isNew = await redis.set(eventContent.event_id, '1', 'EX', 86400, 'NX');
-
-        if (isNew === null) {
-            // key already existed → duplicate
-            console.log('Duplicate dropped', eventContent.event_id);
+        // Fast path only. The key is written after the insert, so a hit means
+        // the event is stored. A miss proves nothing: the primary key decides.
+        if (await redis.exists(dedupKey(eventId))) {
             safeAck(channel, msg);
             return;
         }
-        dedupKeySet = true;
 
-        await createEvent(eventContent)
+        const inserted = await createEvent(eventContent);
 
-        try {
-            await incrementAggregationCounters({
-                site_id: eventContent.site_id,
-                event_name: eventContent.event_name,
-                distinct_id: eventContent.distinct_id,
-                session_id: eventContent.session_id ?? null,
-                client_timestamp: eventContent.client_timestamp,
-            })
-        } catch (aggErr) {
-            console.error('[aggregation] increment failed, will reconcile:', aggErr)
+        // Only a new row is counted, so redeliveries can't inflate the metrics.
+        // A crash right here loses the increment, not the event, and the nightly
+        // reconciliation recounts from the events table.
+        if (inserted) {
+            try {
+                await incrementAggregationCounters({
+                    site_id: eventContent.site_id,
+                    event_name: eventContent.event_name,
+                    distinct_id: eventContent.distinct_id,
+                    session_id: eventContent.session_id ?? null,
+                    client_timestamp: eventContent.client_timestamp,
+                });
+            } catch (aggErr) {
+                console.error('[aggregation] increment failed, will reconcile:', aggErr);
+            }
         }
 
+        // The event is safe at this point; losing the key only costs a fast path.
+        await redis.set(dedupKey(eventId), '1', 'EX', DEDUP_TTL_SECONDS).catch(() => undefined);
         safeAck(channel, msg)
-    } catch (consumeError: any) {
-        if (consumeError.code === '23505') {
-            console.log('Duplicate caught at DB level, discarding');
-            safeAck(channel, msg); // ack, don't requeue
-            return;
-        }
-        console.error('Error processing message:', consumeError);
-        await handleFailure(channel, msg, eventId, dedupKeySet);
+    } catch (err) {
+        console.error('Error processing message:', err);
+        await handleFailure(channel, msg, eventId);
     }
-}
+};

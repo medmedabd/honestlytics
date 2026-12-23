@@ -1,8 +1,9 @@
 import { EventExchange } from "../validators/event.validator";
 import pool from "../config/postgres";
 
-export const createEvent = async (eventContent: EventExchange): Promise<void> => {
-    await pool.query(
+// Returns false when the event was already stored.
+export const createEvent = async (eventContent: EventExchange): Promise<boolean> => {
+    const { rowCount } = await pool.query(
         `INSERT INTO events (
             event_id,
             site_id,
@@ -35,4 +36,5 @@ export const createEvent = async (eventContent: EventExchange): Promise<void> =>
             'unconfirmed'
         ]
     );
+    return rowCount === 1;
 }
