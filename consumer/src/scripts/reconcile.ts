@@ -1,8 +1,6 @@
-// consumer/src/scripts/reconcile.ts
+import 'dotenv/config'
 import pool from '../config/postgres'
 import redis from '../config/redis'
-import { drainHLL } from '../aggregation/drainHLL'
-import { drainSessionDuration } from '../aggregation/drainDuration'
 
 // ─── Pageviews reconciliation ─────────────────────────────────────────────────
 
@@ -112,13 +110,6 @@ async function reconcileUniqueUsers(date: string): Promise<void> {
 
 async function reconcileSessionDuration(date: string): Promise<void> {
   console.log(`[session-duration] reconciling ${date}...`)
-
-  const test = await pool.query(`
-  SELECT COUNT(*), COUNT(DISTINCT session_id)
-  FROM events
-  WHERE client_timestamp >= $1::timestamptz
-  AND client_timestamp < ($1::timestamptz + INTERVAL '1 day')
-`, [date]);
 
   const { rows: before } = await pool.query(`
     SELECT site_id, duration_sum, session_count

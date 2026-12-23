@@ -1,5 +1,5 @@
 import redis from '../config/redis'
-import { format, parseISO } from 'date-fns'
+import { parseISO } from 'date-fns'
 import { formatInTimeZone } from 'date-fns-tz'
 
 // one pipeline per event — single round trip

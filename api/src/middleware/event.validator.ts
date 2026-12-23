@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { EventExchange } from 'src/types/event.types';
+import { EventExchange } from '../types/event.types';
 
 export function eventValidator(req: Request, res: Response, next: NextFunction): void {
     if (!req.body?.event_name) {

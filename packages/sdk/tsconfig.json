@@ -1,11 +1,12 @@
 {
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "target": "ES2018",
-    "module": "CommonJS",
+    "lib": ["ES2020", "DOM"],
+    "types": [],
+    "rootDir": "src",
     "outDir": "dist",
-    "declaration": true,
-    "strict": true,
-    "esModuleInterop": true
+    "declaration": true
   },
   "include": ["src"]
 }
