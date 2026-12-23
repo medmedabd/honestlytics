@@ -1,40 +1,50 @@
-import { ConfirmChannel } from 'amqplib';
-import { once } from 'events';
+import type { ConfirmChannel } from 'amqplib';
+import { keepChannel, type RabbitLink } from '@honestlytics/shared';
 
+const url = process.env.RABBITMQ_URL ?? 'amqp://localhost:5672';
 const queue = process.env.RABBITMQ_QUEUE ?? 'events';
+const CONFIRM_TIMEOUT_MS = 10_000;
 
-let channel: ConfirmChannel;
+let channel: ConfirmChannel | undefined;
 
-const setChannel = (ch: ConfirmChannel) => {
-  channel = ch;
-};
+export const connectQueue = (): RabbitLink =>
+  keepChannel({
+    url,
+    name: 'honestlytics-api',
+    onChannel: async (ch) => {
+      await ch.assertQueue(queue, { durable: true });
+      channel = ch;
+    },
+    onDown: () => {
+      channel = undefined;
+    },
+  });
 
-const getChannel = (): ConfirmChannel => {
-  if (!channel) throw new Error('RabbitMQ channel not initialized');
-  return channel;
-};
+export const isQueueUp = (): boolean => channel !== undefined;
 
-// Publishes persistent messages and resolves only once the broker has confirmed
-// every one of them (so a 202 means the events are safely queued). Honors
-// backpressure by waiting for 'drain' when the channel buffer is full.
-const publishEvents = async (events: object[]): Promise<void> => {
-  const ch = getChannel();
-  const confirms: Promise<void>[] = [];
+// Resolves only once the broker has confirmed every message, so a 202 means the
+// events are safely queued. Rejects while the broker is down: the caller answers
+// 503 and the SDK retries.
+export async function publishEvents(events: object[]): Promise<void> {
+  const ch = channel;
+  if (!ch) throw new Error('RabbitMQ is not connected');
 
-  for (const event of events) {
-    let flushed = true;
-    confirms.push(new Promise<void>((resolve, reject) => {
-      flushed = ch.sendToQueue(
-        queue,
-        Buffer.from(JSON.stringify(event)),
-        { persistent: true },
-        (err) => (err ? reject(err) : resolve()),
-      );
-    }));
-    if (!flushed) await once(ch, 'drain');
+  const confirms = events.map(
+    (event) =>
+      new Promise<void>((resolve, reject) => {
+        ch.sendToQueue(queue, Buffer.from(JSON.stringify(event)), { persistent: true }, (err) =>
+          err ? reject(err) : resolve(),
+        );
+      }),
+  );
+
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('RabbitMQ confirm timed out')), CONFIRM_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([Promise.all(confirms), timeout]);
+  } finally {
+    clearTimeout(timer);
   }
-
-  await Promise.all(confirms);
-};
-
-export { setChannel, getChannel, publishEvents };
+}

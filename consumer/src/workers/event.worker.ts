@@ -1,32 +1,45 @@
-import createRabbitMQChannel from '../config/rabbitmq'
-import { insertEvent } from '../services/event.service'
-import { startCronJobs } from '../cron/cron'
-import redis from '../config/redis'
-import pool from '../config/postgres'
+import type { ConfirmChannel, Message } from 'amqplib';
+import { keepChannel } from '@honestlytics/shared';
+import { DEAD_QUEUE, insertEvent } from '../services/event.service';
 
-export const startWorker = async (): Promise<void> => {
-    try {
-        const channel = await createRabbitMQChannel();
+const url = process.env.RABBITMQ_URL ?? 'amqp://localhost:5672';
+const queue = process.env.RABBITMQ_QUEUE ?? 'events';
+const PREFETCH = 100;
 
-        // start drain + reconciliation crons
-        startCronJobs(redis, pool);
+export interface Worker {
+  stop(): Promise<void>;
+}
 
-        const queue = process.env.RABBITMQ_QUEUE ?? 'events'
-        console.log(`[*] Worker waiting for messages in ${queue}. To exit press CTRL+C`)
+export function startWorker(): Worker {
+  const inFlight = new Set<Promise<void>>();
+  let cancel: () => Promise<unknown> = async () => undefined;
 
-        channel.prefetch(100);
-        channel.consume(queue, async (msg) => {
-            if (msg !== null) {
-                try {
-                    await insertEvent(channel, msg);
-                } catch (error) {
-                    console.error('insertion failed:', error);
-                    process.exit(1);
-                }
-            }
-        })
-    } catch (error) {
-        console.error('Starting Worker failed:', error);
-        process.exit(1);
-    }
+  const link = keepChannel({
+    url,
+    name: 'honestlytics-consumer',
+    onChannel: async (channel: ConfirmChannel) => {
+      await channel.assertQueue(queue, { durable: true });
+      await channel.assertQueue(DEAD_QUEUE, { durable: true });
+      await channel.prefetch(PREFETCH);
+
+      const { consumerTag } = await channel.consume(queue, (msg: Message | null) => {
+        if (!msg) {
+          // The broker cancelled us (queue deleted). Start over on a new channel.
+          void channel.close().catch(() => undefined);
+          return;
+        }
+        const work = insertEvent(channel, msg).finally(() => inFlight.delete(work));
+        inFlight.add(work);
+      });
+      cancel = () => channel.cancel(consumerTag);
+    },
+  });
+
+  return {
+    async stop() {
+      await cancel().catch(() => undefined); // no new messages
+      await Promise.allSettled(inFlight); // finish and ack what we have
+      await link.close();
+    },
+  };
 }

@@ -1,4 +1,4 @@
-import { Channel, Message } from 'amqplib';
+import type { ConfirmChannel, Message } from 'amqplib';
 import { EventSchema } from "../validators/event.validator";
 import redis from "../config/redis";
 import { safeAck, safeNack } from "../utils/rabbitmq.utils";
@@ -6,7 +6,7 @@ import { createEvent } from '../repositories/event.repository';
 import { incrementAggregationCounters } from '../aggregation/increment'
 
 const MAX_ATTEMPTS = 5;
-const DEAD_QUEUE = process.env.RABBITMQ_DEAD_QUEUE ?? 'events.dead';
+export const DEAD_QUEUE = process.env.RABBITMQ_DEAD_QUEUE ?? 'events.dead';
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 const DEDUP_TTL_SECONDS = 86_400;
@@ -15,7 +15,7 @@ const dedupKey = (eventId: string) => `hnly:dedup:${eventId}`;
 // Failure path: requeue. After MAX_ATTEMPTS the message goes to a dead
 // queue (kept for inspection/replay) instead of looping forever.
 const handleFailure = async (
-    channel: Channel,
+    channel: ConfirmChannel,
     msg: Message,
     eventId: string | null,
 ): Promise<void> => {
@@ -25,8 +25,8 @@ const handleFailure = async (
 
         if (attempts >= MAX_ATTEMPTS) {
             console.error(`Event ${eventId ?? '(unparsed)'} failed ${attempts} times, moving to ${DEAD_QUEUE}`);
-            await channel.assertQueue(DEAD_QUEUE, { durable: true });
             channel.sendToQueue(DEAD_QUEUE, msg.content, { persistent: true });
+            await channel.waitForConfirms(); // only ack once the copy is safe
             safeAck(channel, msg);
             return;
         }
@@ -40,7 +40,7 @@ const handleFailure = async (
 };
 
 export const insertEvent = async (
-    channel: Channel,
+    channel: ConfirmChannel,
     msg: Message,
 ): Promise<void> => {
     let eventId: string | null = null;

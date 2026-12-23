@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import amqp from 'amqplib';
 import Redis from 'ioredis';
 import { Pool } from 'pg';
-import { testEnv } from './env';
+import { rabbitManagement, testEnv } from './env';
 
 export const SITE_ID = '09c0fbf1-9b11-4820-9152-95fc9f122c37';
 export const db = new Pool({ connectionString: testEnv.POSTGRES_URL, options: '-c timezone=UTC' });
@@ -80,4 +80,31 @@ export async function waitFor(check: () => Promise<boolean>, what: string, timeo
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(`timed out waiting for: ${what}`);
+}
+
+export const API_URL = 'http://localhost:3100';
+export const startApi = () => startProcess('api/dist/index.js', { PORT: '3100', WEB_CONCURRENCY: '1' });
+
+export const postBatch = (events: unknown, headers: Record<string, string> = {}) =>
+  fetch(`${API_URL}/event/batch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(events),
+  });
+
+// Makes the broker drop the connections of our services, like a restart does.
+export async function dropBrokerConnections(names: string[]): Promise<void> {
+  const headers = { Authorization: rabbitManagement.auth, 'X-Reason': 'test' };
+  const remaining = new Set(names);
+  await waitFor(async () => {
+    const res = await fetch(`${rabbitManagement.url}/connections`, { headers });
+    const connections = (await res.json()) as { name: string; client_properties?: { connection_name?: string } }[];
+    for (const c of connections) {
+      const label = c.client_properties?.connection_name;
+      if (!label || !remaining.has(label)) continue;
+      await fetch(`${rabbitManagement.url}/connections/${encodeURIComponent(c.name)}`, { method: 'DELETE', headers });
+      remaining.delete(label);
+    }
+    return remaining.size === 0;
+  }, `broker connections of ${names.join(', ')}`);
 }

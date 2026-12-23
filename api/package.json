@@ -10,6 +10,7 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@honestlytics/shared": "1.0.0",
     "amqplib": "^1.0.3",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",

@@ -3,7 +3,7 @@
   "private": true,
   "license": "MIT",
   "engines": { "node": ">=22" },
-  "workspaces": ["packages/*", "api", "consumer"],
+  "workspaces": ["packages/shared", "packages/sdk", "api", "consumer"],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run build && tsc --noEmit -p tests",

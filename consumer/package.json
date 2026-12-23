@@ -12,6 +12,7 @@
     "reconcile": "node dist/scripts/reconcile.js"
   },
   "dependencies": {
+    "@honestlytics/shared": "1.0.0",
     "amqplib": "^1.0.3",
     "date-fns": "^4.1.0",
     "date-fns-tz": "^3.2.0",

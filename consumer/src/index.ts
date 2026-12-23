@@ -1,17 +1,21 @@
 import 'dotenv/config';
 import pool from './config/postgres';
-import dotenv from 'dotenv';
+import redis from './config/redis';
+import { startCronJobs } from './cron/cron';
 import { startWorker } from './workers/event.worker';
 
-dotenv.config();
-startWorker();
+const worker = startWorker();
+startCronJobs(redis, pool);
 
-// Handle graceful shutdown
+let stopping = false;
 const shutdown = async () => {
-    console.log('Shutting down worker...');
-    await pool.end();
-    process.exit(0);
+  if (stopping) return;
+  stopping = true;
+  console.log('Shutting down, finishing messages in flight');
+  await worker.stop();
+  await Promise.allSettled([pool.end(), redis.quit()]);
+  process.exit(0);
 };
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => void shutdown());
+process.on('SIGTERM', () => void shutdown());

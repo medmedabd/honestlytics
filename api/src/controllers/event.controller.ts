@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { getChannel, publishEvents } from '../config/channel';
+import { publishEvents } from '../config/channel';
 import { EventExchange } from '../types/event.types';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
@@ -24,9 +24,6 @@ export const EventSchema = z.object({
 
 const addEvent = async (req: Request, res: Response): Promise<void> => {
     try {
-        const channel = getChannel();
-        if (!channel) throw new Error('Channel is null');
-
         const result = EventSchema.safeParse(req.body);
         if (!result.success) {
             res.status(400).json({ error: result.error.flatten() });
@@ -58,9 +55,6 @@ const addEvent = async (req: Request, res: Response): Promise<void> => {
 
 const batchEvents = async (req: Request, res: Response): Promise<void> => {
     try {
-        const channel = getChannel();
-        if (!channel) throw new Error('Channel is null');
-
         if (!Array.isArray(req.body)) {
             res.status(400).json({ error: 'Body must be an array' });
             return;

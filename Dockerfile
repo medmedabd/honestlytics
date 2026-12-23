@@ -4,6 +4,7 @@ COPY package.json package-lock.json tsconfig.base.json ./
 COPY api/package.json api/
 COPY consumer/package.json consumer/
 COPY packages/sdk/package.json packages/sdk/
+COPY packages/shared/package.json packages/shared/
 RUN npm ci
 COPY . .
 RUN npm run build && npm prune --omit=dev
