@@ -1,21 +1,29 @@
 import 'dotenv/config';
 import pool from './config/postgres';
-import redis from './config/redis';
+import redis, { waitForRedis } from './config/redis';
 import { startCronJobs } from './cron/cron';
-import { startWorker } from './workers/event.worker';
+import { startWorker, type Worker } from './workers/event.worker';
 
-const worker = startWorker();
-startCronJobs(redis, pool);
-
+let worker: Worker | undefined;
 let stopping = false;
-const shutdown = async () => {
+
+async function start(): Promise<void> {
+  await waitForRedis(); // don't miss counting the first events
+  if (stopping) return;
+  worker = startWorker();
+  startCronJobs(redis, pool);
+}
+
+async function shutdown(): Promise<void> {
   if (stopping) return;
   stopping = true;
   console.log('Shutting down, finishing messages in flight');
-  await worker.stop();
-  await Promise.allSettled([pool.end(), redis.quit()]);
+  await worker?.stop();
+  redis.disconnect();
+  await pool.end();
   process.exit(0);
-};
+}
 
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
+void start();

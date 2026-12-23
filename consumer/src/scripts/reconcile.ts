@@ -6,7 +6,7 @@ import { reconcileCounters } from '../aggregation/reconciliation';
 import { computeSessionDuration } from '../aggregation/sessionDuration';
 import { reconcileUniqueUsers } from '../aggregation/uniqueUsers';
 import pool from '../config/postgres';
-import redis from '../config/redis';
+import redis, { waitForRedis } from '../config/redis';
 import { daysBetween, utcDay } from '../utils/date';
 
 const jobs: Record<string, (day: string) => Promise<void>> = {
@@ -37,6 +37,7 @@ function readArgs(): { metrics: string[]; days: string[] } {
 
 async function main(): Promise<void> {
   const { metrics, days } = readArgs();
+  await waitForRedis();
   for (const day of days) {
     for (const metric of metrics) {
       await jobs[metric]!(day);

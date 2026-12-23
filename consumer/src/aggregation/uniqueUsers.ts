@@ -28,6 +28,10 @@ export async function drainUniqueUsers(redis: Redis, db: Pool, day: string): Pro
 // HyperLogLog changes nothing, so this only fills gaps.
 export async function reconcileUniqueUsers(redis: Redis, db: Pool, day: string): Promise<void> {
   const client = await db.connect();
+  // Without a listener, losing the connection here would crash the process. The
+  // query in progress rejects, which is enough.
+  const ignore = () => undefined;
+  client.on('error', ignore);
   try {
     await client.query('BEGIN READ ONLY');
     await client.query(`
@@ -51,6 +55,7 @@ export async function reconcileUniqueUsers(redis: Redis, db: Pool, day: string):
     await client.query('ROLLBACK').catch(() => undefined);
     throw err;
   } finally {
+    client.off('error', ignore);
     client.release();
   }
   await drainUniqueUsers(redis, db, day);

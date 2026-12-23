@@ -11,6 +11,7 @@
     "test:unit": "npm run build && vitest run tests/unit",
     "migrate": "npm run migrate -w consumer",
     "create-site": "npm run create-site -w consumer --",
+    "bench": "node bench/load.mjs",
     "reconcile": "npm run reconcile -w consumer --"
   },
   "devDependencies": {

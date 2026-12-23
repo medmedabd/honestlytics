@@ -1,18 +1,18 @@
 import type { ConfirmChannel, Message } from 'amqplib';
 import { keepChannel } from '@honestlytics/shared';
-import { DEAD_QUEUE, insertEvent } from '../services/event.service';
+import { DEAD_QUEUE } from '../services/batch.service';
+import { Batcher } from './batcher';
 
 const url = process.env.RABBITMQ_URL ?? 'amqp://localhost:5672';
 const queue = process.env.RABBITMQ_QUEUE ?? 'events';
-const PREFETCH = 100;
+const batchSize = Number(process.env.BATCH_SIZE) || 500;
 
 export interface Worker {
   stop(): Promise<void>;
 }
 
 export function startWorker(): Worker {
-  const inFlight = new Set<Promise<void>>();
-  let cancel: () => Promise<unknown> = async () => undefined;
+  let finish: () => Promise<void> = async () => undefined;
 
   const link = keepChannel({
     url,
@@ -20,26 +20,26 @@ export function startWorker(): Worker {
     onChannel: async (channel: ConfirmChannel) => {
       await channel.assertQueue(queue, { durable: true });
       await channel.assertQueue(DEAD_QUEUE, { durable: true });
-      await channel.prefetch(PREFETCH);
+      await channel.prefetch(batchSize * 2); // one batch being written, one filling up
 
+      const batcher = new Batcher(channel, batchSize);
       const { consumerTag } = await channel.consume(queue, (msg: Message | null) => {
-        if (!msg) {
-          // The broker cancelled us (queue deleted). Start over on a new channel.
-          void channel.close().catch(() => undefined);
-          return;
-        }
-        const work = insertEvent(channel, msg).finally(() => inFlight.delete(work));
-        inFlight.add(work);
+        if (msg) batcher.add(msg);
+        // The broker cancelled us (queue deleted). Start over on a new channel.
+        else void channel.close().catch(() => undefined);
       });
-      cancel = () => channel.cancel(consumerTag);
+
+      finish = async () => {
+        await channel.cancel(consumerTag).catch(() => undefined); // no new messages
+        await batcher.finish();
+      };
     },
   });
 
   return {
     async stop() {
-      await cancel().catch(() => undefined); // no new messages
-      await Promise.allSettled(inFlight); // finish and ack what we have
-      await link.close();
+      await finish().catch(() => undefined);
+      await link.close(); // flushes the acks
     },
   };
 }

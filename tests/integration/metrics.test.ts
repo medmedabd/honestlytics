@@ -1,26 +1,29 @@
 import type { ChildProcess } from 'child_process';
+import { randomUUID } from 'crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
-import { incrementAggregationCounters } from '../../consumer/src/aggregation/increment';
+import { incrementCounters } from '../../consumer/src/aggregation/increment';
 import { drainCounters } from '../../consumer/src/aggregation/drainCounters';
 import { reconcileCounters } from '../../consumer/src/aggregation/reconciliation';
-import { drainUniqueUsers, reconcileUniqueUsers } from '../../consumer/src/aggregation/uniqueUsers';
-import { createEvent } from '../../consumer/src/repositories/event.repository';
+import { drainUniqueUsers, reconcileUniqueUsers, uniqueUsersKey } from '../../consumer/src/aggregation/uniqueUsers';
+import { waitForRedis } from '../../consumer/src/config/redis';
+import { insertEvents } from '../../consumer/src/repositories/event.repository';
 import { currentHour, utcDay } from '../../consumer/src/utils/date';
 import { API_URL, db, makeEvent, READ_KEY, redis, resetAll, SITE_ID, startApi, stopProcess, waitFor } from '../helpers';
 
 let api: ChildProcess;
 beforeAll(async () => {
+  await waitForRedis();
   api = startApi();
   await waitFor(async () => (await fetch(`${API_URL}/health`)).ok, 'api healthy');
 });
 afterAll(() => stopProcess(api));
 beforeEach(resetAll);
 
-type TestEvent = Parameters<typeof createEvent>[0];
+type TestEvent = Parameters<typeof insertEvents>[0][number];
 const store = async (overrides: Record<string, unknown>) => {
   const event = makeEvent(overrides) as TestEvent;
-  await createEvent(event);
-  await incrementAggregationCounters(event);
+  await insertEvents([event]);
+  await incrementCounters([event]);
 };
 const lastHour = () => new Date(currentHour().getTime() - 1000).toISOString();
 const dayOf = (iso: string) => iso.slice(0, 10);
@@ -86,11 +89,29 @@ it('counts a returning user once over a range', async () => {
 it('rebuilds unique users from raw events, and counts them directly without a HyperLogLog', async () => {
   const day = utcDay(5);
   for (const distinct_id of ['a', 'a', 'b']) {
-    await createEvent(makeEvent({ distinct_id, client_timestamp: `${day}T10:00:00Z` }) as TestEvent);
+    await insertEvents([makeEvent({ distinct_id, client_timestamp: `${day}T10:00:00Z` }) as TestEvent]);
   }
   await db.query('INSERT INTO agg_unique_users_daily (site_id, bucket_date, approx_count) VALUES ($1, $2, 99)', [SITE_ID, day]);
   expect((await summary(day, day)).unique_users).toBe(2);
   await reconcileUniqueUsers(redis, db, day);
   const { rows } = await db.query('SELECT approx_count, hll_blob IS NOT NULL AS stored FROM agg_unique_users_daily');
   expect(rows).toEqual([{ approx_count: 2, stored: true }]);
+});
+
+it('counts a batch exactly: events, pageviews, sessions and users', async () => {
+  const session_id = randomUUID();
+  const client_timestamp = lastHour();
+  const events = [
+    makeEvent({ session_id, distinct_id: 'u1', client_timestamp }),
+    makeEvent({ session_id, distinct_id: 'u1', client_timestamp, event_name: 'click' }),
+    makeEvent({ distinct_id: 'u2', client_timestamp }),
+  ] as TestEvent[];
+  await insertEvents(events);
+  await incrementCounters(events);
+  await drainCounters(redis, db);
+  const total = async (table: string) => Number((await db.query(`SELECT SUM(count) AS n FROM ${table}`)).rows[0].n);
+  expect(await total('agg_events_hourly')).toBe(3);
+  expect(await total('agg_pageviews_hourly')).toBe(2);
+  expect(await total('agg_sessions_hourly')).toBe(2);
+  expect(await redis.pfcount(uniqueUsersKey(SITE_ID, dayOf(client_timestamp)))).toBe(2);
 });
