@@ -14,8 +14,6 @@
   "dependencies": {
     "@honestlytics/shared": "1.0.0",
     "amqplib": "^1.0.3",
-    "date-fns": "^4.1.0",
-    "date-fns-tz": "^3.2.0",
     "dotenv": "^17.4.2",
     "ioredis": "^5.10.1",
     "node-cron": "^4.2.1",

@@ -4,6 +4,7 @@ import os from 'os';
 import { createApp } from './app';
 import { connectQueue } from './config/channel';
 import pool from './config/postgres';
+import redis from './config/redis';
 
 let stopping = false;
 
@@ -20,7 +21,7 @@ function startPrimary(): void {
 
   const stop = () => {
     stopping = true;
-    for (const worker of Object.values(cluster.workers ?? {})) worker?.kill('SIGTERM');
+    for (const worker of Object.values(cluster.workers ?? {})) worker?.process.kill('SIGTERM');
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
@@ -38,6 +39,7 @@ function startWorker(): void {
     if (stopping) return;
     stopping = true;
     server.close(() => {
+      redis.disconnect();
       void Promise.allSettled([queue.close(), pool.end()]).then(() => process.exit(0));
     });
     server.closeIdleConnections();

@@ -1,82 +1,47 @@
-import { Redis } from 'ioredis'
-import { Pool } from 'pg'
-import { parseCounterKey } from './keyParser'
+import type { Redis } from 'ioredis';
+import type { Pool } from 'pg';
+import { currentHour } from '../utils/date';
+import { scanKeys } from '../utils/scan';
+import { parseCounterKey, type CounterKey } from './keyParser';
 
-const GETDEL_SCRIPT = `
-  local val = redis.call('GET', KEYS[1])
-  if val then
-    redis.call('DEL', KEYS[1])
-    return val
-  end
-  return false
-`
-
-function toUTCHour(date: Date): string {
-  const y = date.getUTCFullYear()
-  const m = String(date.getUTCMonth() + 1).padStart(2, '0')
-  const d = String(date.getUTCDate()).padStart(2, '0')
-  const h = String(date.getUTCHours()).padStart(2, '0')
-  return `${y}${m}${d}${h}`
-}
-
+// Moves the counters of finished hours from Redis to Postgres.
 export async function drainCounters(redis: Redis, db: Pool): Promise<void> {
-  const currentHour = toUTCHour(new Date())
-  const keys = await redis.keys('hnly:*:*:*:*')
-  if (keys.length === 0) return
+  const openHour = currentHour();
 
-  const drainableKeys = keys.filter(key => {
-    const parts = key.split(':')
-    const bucket = parts[parts.length - 1]
-    return bucket !== currentHour && bucket.length === 10
-  })
+  for await (const key of scanKeys(redis, 'hnly:*')) {
+    const parsed = parseCounterKey(key);
+    if (!parsed || parsed.bucketHour >= openHour) continue;
 
-  for (const key of drainableKeys) {
-    const parsed = parseCounterKey(key)
-    if (!parsed) continue
+    // Atomic: an increment arriving now starts a new counter for the next run.
+    const value = Number(await redis.getdel(key));
+    if (!value) continue;
 
-    const raw = await redis.eval(GETDEL_SCRIPT, 1, key) as string | null
-    if (!raw) continue
-
-    const value = parseInt(raw)
-    if (isNaN(value) || value === 0) continue
-
-    await upsertCounter(db, parsed, value)
+    try {
+      await addToAggregate(db, parsed, value);
+    } catch (err) {
+      await redis.incrby(key, value); // put it back for the next run
+      throw err;
+    }
   }
 }
 
-async function upsertCounter(
-  db: Pool,
-  key: ReturnType<typeof parseCounterKey>,
-  value: number
-): Promise<void> {
-  if (!key) return
-
-  switch (key.metric) {
-    case 'pageviews':
-      await db.query(`
-        INSERT INTO agg_pageviews_hourly (site_id, bucket_hour, count)
-        VALUES ($1, $2, $3)
-        ON CONFLICT (site_id, bucket_hour)
-        DO UPDATE SET count = agg_pageviews_hourly.count + EXCLUDED.count
-      `, [key.siteId, key.bucketHour, value])
-      break
-
-    case 'event':
-      await db.query(`
-        INSERT INTO agg_events_hourly (site_id, event_name, bucket_hour, count)
-        VALUES ($1, $2, $3, $4)
-        ON CONFLICT (site_id, event_name, bucket_hour)
-        DO UPDATE SET count = agg_events_hourly.count + EXCLUDED.count
-      `, [key.siteId, key.dimension, key.bucketHour, value])
-      break
-
-    case 'sessions':
-      await db.query(`
-        INSERT INTO agg_sessions_hourly (site_id, bucket_hour, count)
-        VALUES ($1, $2, $3)
-        ON CONFLICT (site_id, bucket_hour)
-        DO UPDATE SET count = agg_sessions_hourly.count + EXCLUDED.count
-      `, [key.siteId, key.bucketHour, value])
-      break
+async function addToAggregate(db: Pool, key: CounterKey, value: number): Promise<void> {
+  if (key.metric === 'event') {
+    await db.query(
+      `INSERT INTO agg_events_hourly (site_id, event_name, bucket_hour, count)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (site_id, event_name, bucket_hour)
+       DO UPDATE SET count = agg_events_hourly.count + EXCLUDED.count`,
+      [key.siteId, key.dimension, key.bucketHour, value],
+    );
+    return;
   }
+  const table = key.metric === 'pageviews' ? 'agg_pageviews_hourly' : 'agg_sessions_hourly';
+  await db.query(
+    `INSERT INTO ${table} (site_id, bucket_hour, count)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (site_id, bucket_hour)
+     DO UPDATE SET count = ${table}.count + EXCLUDED.count`,
+    [key.siteId, key.bucketHour, value],
+  );
 }

@@ -1,5 +1,6 @@
 import type { Request } from 'express';
 import pool from '../config/postgres';
+import { countUniqueUsers } from '../services/unique-users';
 import type { AnalyticsQuery, AnalyticsResponse } from '../middleware/analytics.query';
 
 const HOURS = `bucket_hour >= $2::timestamptz AND bucket_hour < $3::timestamptz + INTERVAL '1 day'`;
@@ -37,12 +38,16 @@ export async function getSessions(_req: Request, res: AnalyticsResponse): Promis
 }
 
 export async function getUniqueUsers(_req: Request, res: AnalyticsResponse): Promise<void> {
-  const { rows } = await pool.query(
-    `SELECT bucket_date::text, approx_count FROM agg_unique_users_daily
-     WHERE site_id = $1 AND ${DAYS} ORDER BY bucket_date`,
-    params(res.locals.query),
-  );
-  res.json({ data: rows });
+  const { query } = res.locals;
+  const [{ rows }, total] = await Promise.all([
+    pool.query(
+      `SELECT bucket_date::text, approx_count FROM agg_unique_users_daily
+       WHERE site_id = $1 AND ${DAYS} ORDER BY bucket_date`,
+      params(query),
+    ),
+    countUniqueUsers(query),
+  ]);
+  res.json({ data: rows, total });
 }
 
 export async function getSessionDuration(_req: Request, res: AnalyticsResponse): Promise<void> {
@@ -57,14 +62,17 @@ export async function getSessionDuration(_req: Request, res: AnalyticsResponse):
 }
 
 export async function getSummary(_req: Request, res: AnalyticsResponse): Promise<void> {
-  const { rows } = await pool.query(
-    `SELECT
-       (SELECT COALESCE(SUM(count), 0) FROM agg_pageviews_hourly WHERE site_id = $1 AND ${HOURS})::float8 AS pageviews,
-       (SELECT COALESCE(SUM(count), 0) FROM agg_sessions_hourly WHERE site_id = $1 AND ${HOURS})::float8 AS sessions,
-       (SELECT COALESCE(SUM(approx_count), 0) FROM agg_unique_users_daily WHERE site_id = $1 AND ${DAYS})::float8 AS unique_users,
-       (SELECT COALESCE(ROUND(SUM(duration_sum) / NULLIF(SUM(session_count), 0)), 0)
-          FROM agg_session_duration_daily WHERE site_id = $1 AND ${DAYS})::float8 AS avg_duration_ms`,
-    params(res.locals.query),
-  );
-  res.json({ data: rows[0] });
+  const { query } = res.locals;
+  const [{ rows }, unique_users] = await Promise.all([
+    pool.query(
+      `SELECT
+         (SELECT COALESCE(SUM(count), 0) FROM agg_pageviews_hourly WHERE site_id = $1 AND ${HOURS})::float8 AS pageviews,
+         (SELECT COALESCE(SUM(count), 0) FROM agg_sessions_hourly WHERE site_id = $1 AND ${HOURS})::float8 AS sessions,
+         (SELECT COALESCE(ROUND(SUM(duration_sum) / NULLIF(SUM(session_count), 0)), 0)
+            FROM agg_session_duration_daily WHERE site_id = $1 AND ${DAYS})::float8 AS avg_duration_ms`,
+      params(query),
+    ),
+    countUniqueUsers(query),
+  ]);
+  res.json({ data: { ...rows[0], unique_users } });
 }
